@@ -41,6 +41,15 @@ impl ChoicePillTestHost {
 }
 
 fn start_choice_pill_app(locale: &str, idiom: Idiom) -> nsh_testing::Headless {
+    start_choice_pill_app_with_viewport(locale, idiom, 720.0, 360.0)
+}
+
+fn start_choice_pill_app_with_viewport(
+    locale: &str,
+    idiom: Idiom,
+    width: f32,
+    height: f32,
+) -> nsh_testing::Headless {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut registry = maka_workbench::bindings::ui_registry();
     let locale_owned = locale.to_string();
@@ -71,7 +80,7 @@ fn start_choice_pill_app(locale: &str, idiom: Idiom) -> nsh_testing::Headless {
         _ => Os::MacOs,
     };
     nsh_testing::Headless::start(nsh_engine::EngineConfig {
-        viewport: Size::new(px(720.0), px(360.0)),
+        viewport: Size::new(px(width), px(height)),
         environment: Environment {
             os,
             idiom,
@@ -542,4 +551,304 @@ fn terminal_idiom_aligns_pill_row_heights_to_22px() {
         (choice_pill.size.height.0 - 22.0).abs() < 1.0,
         "Terminal Choice pill should be 22px tall: {choice_pill:?}"
     );
+}
+
+#[test]
+fn worker_pills_stay_single_row_with_fixed_short_status_across_dynamic_progress_updates() {
+    let mut app = start_choice_pill_app("en", Idiom::Desktop);
+    app.wait_for("text:Prompt template").unwrap();
+    app.press("role:button[Scenario three-workers]").unwrap();
+
+    app.wait_for("text:Auth audit").unwrap();
+    app.wait_for("text:UI polish").unwrap();
+    app.wait_for("text:CI triage").unwrap();
+
+    // Long file paths and verbose summary sentences stay out of pill text (reserved for hover tooltips).
+    assert!(!app.screen().shows("BotWorkerPills.tsx"));
+    assert!(!app.screen().shows("Comparing failure logs"));
+    assert!(app.screen().shows("Thinking"));
+    assert!(app.screen().shows("Working"));
+
+    let bar_bounds = app
+        .screen()
+        .layout("label:Active Baka tasks")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let alpha0 = app
+        .screen()
+        .layout("role:button[/Auth audit/]")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let beta0 = app
+        .screen()
+        .layout("role:button[/UI polish/]")
+        .unwrap()
+        .unwrap()
+        .bounds;
+    let gamma0 = app
+        .screen()
+        .layout("role:button[/CI triage/]")
+        .unwrap()
+        .unwrap()
+        .bounds;
+
+    assert!(
+        (bar_bounds.size.height.0 - 28.0).abs() < 1.0,
+        "Worker bar must lock to a single 28px row: {bar_bounds:?}"
+    );
+    assert!(
+        (alpha0.origin.y.0 - beta0.origin.y.0).abs() < 1.0
+            && (beta0.origin.y.0 - gamma0.origin.y.0).abs() < 1.0,
+        "All 3 active worker pills must align on one horizontal row: {alpha0:?}, {beta0:?}, {gamma0:?}"
+    );
+    assert!(
+        alpha0.origin.x.0 < beta0.origin.x.0 && beta0.origin.x.0 < gamma0.origin.x.0,
+        "3 active worker pills should flow left-to-right: {alpha0:?}, {beta0:?}, {gamma0:?}"
+    );
+    assert!(
+        gamma0.origin.x.0 + gamma0.size.width.0 <= 720.0,
+        "3 active worker pills should fit within a 720px desktop viewport: {gamma0:?}"
+    );
+
+    // Cycle dynamic progress: thinking -> edit(long file path) -> verbose summary -> waiting(approval).
+    for expected_step in 1..=3 {
+        app.press("role:button[Cycle worker progress]").unwrap();
+        app.wait_for(&format!("text:/ProgressStep: {expected_step}/"))
+            .unwrap();
+
+        assert!(!app.screen().shows("BotWorkerPills.tsx"));
+        assert!(!app.screen().shows("Inspecting full-width layout metrics"));
+        assert!(!app.screen().shows("Waiting for approval"));
+        if expected_step == 3 {
+            assert!(app.screen().shows("Waiting"));
+        }
+
+        let bar_next = app
+            .screen()
+            .layout("label:Active Baka tasks")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let alpha = app
+            .screen()
+            .layout("role:button[/Auth audit/]")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let beta = app
+            .screen()
+            .layout("role:button[/UI polish/]")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let gamma = app
+            .screen()
+            .layout("role:button[/CI triage/]")
+            .unwrap()
+            .unwrap()
+            .bounds;
+
+        assert!(
+            (bar_next.size.height.0 - 28.0).abs() < 1.0
+                && (alpha.origin.y.0 - alpha0.origin.y.0).abs() < 0.5
+                && (beta.origin.y.0 - beta0.origin.y.0).abs() < 0.5
+                && (gamma.origin.y.0 - gamma0.origin.y.0).abs() < 0.5,
+            "Dynamic progress update step {expected_step} caused vertical jitter: bar={bar_next:?}, alpha={alpha:?}, beta={beta:?}, gamma={gamma:?}"
+        );
+        assert!(
+            alpha.size.width.0 <= 221.0
+                && beta.size.width.0 <= 221.0
+                && gamma.size.width.0 <= 221.0,
+            "Worker pills must stay capped at maxWidth 220px at step {expected_step}: {alpha:?}, {beta:?}, {gamma:?}"
+        );
+    }
+
+    // Hover tooltips surface the full title and latest detailed progress kept out of the pill.
+    app.hover("role:button[/UI polish/]").unwrap();
+    app.wait_for("text:UI polish: stabilize pill row height")
+        .unwrap();
+    app.wait_for("text:Editing products/maka/workbench/app/BotWorkerPills.tsx")
+        .unwrap();
+
+    app.hover("role:button[/CI triage/]").unwrap();
+    app.wait_for("text:CI triage: verify failing test logs")
+        .unwrap();
+    app.wait_for("text:/Comparing failure logs from macOS and Linux runners/")
+        .unwrap();
+
+    // Step 3 placed worker-alpha in waiting(approval): tooltip reports the exact waiting reason.
+    app.hover("role:button[/Auth audit/]").unwrap();
+    app.wait_for("text:Waiting for approval").unwrap();
+}
+
+#[test]
+fn many_workers_stay_single_row_and_preserve_choice_strip_across_idioms() {
+    for (idiom, expected_height) in [
+        (Idiom::Desktop, 28.0_f32),
+        (Idiom::Phone, 36.0_f32),
+        (Idiom::Terminal, 22.0_f32),
+    ] {
+        let mut app = start_choice_pill_app("en", idiom);
+        app.wait_for("text:Prompt template").unwrap();
+        app.press("role:button[Scenario many-workers-choice]")
+            .unwrap();
+
+        app.wait_for("text:Choices·2").unwrap();
+        app.wait_for("text:Auth audit").unwrap();
+        app.wait_for("text:+1").unwrap();
+
+        let choice_bounds = app
+            .screen()
+            .layout("label:Choices·2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let first_worker = app
+            .screen()
+            .layout("role:button[/Auth audit/]")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let toggle_btn = app
+            .screen()
+            .layout("role:button[Show 1 more tasks]")
+            .unwrap()
+            .unwrap()
+            .bounds;
+
+        assert!(
+            (choice_bounds.size.height.0 - expected_height).abs() < 1.0
+                && (first_worker.size.height.0 - expected_height).abs() < 1.0
+                && (toggle_btn.size.height.0 - expected_height).abs() < 1.0,
+            "Idiom {idiom:?} heights must stay aligned at {expected_height}: choice={choice_bounds:?}, worker={first_worker:?}, toggle={toggle_btn:?}"
+        );
+        assert!(
+            (choice_bounds.origin.y.0 - first_worker.origin.y.0).abs() < 1.0
+                && (first_worker.origin.y.0 - toggle_btn.origin.y.0).abs() < 1.0,
+            "Idiom {idiom:?} many-worker strip must not wrap onto a second line: choice={choice_bounds:?}, worker={first_worker:?}, toggle={toggle_btn:?}"
+        );
+        assert!(
+            choice_bounds.origin.x.0 < first_worker.origin.x.0
+                && first_worker.origin.x.0 < toggle_btn.origin.x.0,
+            "Idiom {idiom:?} order must stay Choice < Workers < +N: choice={choice_bounds:?}, worker={first_worker:?}, toggle={toggle_btn:?}"
+        );
+
+        // Expanding hidden workers from inside the horizontal scroll keeps exact single-row y/height.
+        app.press("role:button[Show 1 more tasks]").unwrap();
+        app.wait_for("text:Collapse tasks").unwrap();
+        app.wait_for("text:Seventh worker").unwrap();
+        let choice_after = app
+            .screen()
+            .layout("label:Choices·2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let collapse_btn = app
+            .screen()
+            .layout("role:button[Collapse tasks]")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(
+            (choice_after.origin.y.0 - choice_bounds.origin.y.0).abs() < 0.5
+                && (collapse_btn.origin.y.0 - choice_bounds.origin.y.0).abs() < 1.0
+                && (collapse_btn.size.height.0 - expected_height).abs() < 1.0,
+            "Idiom {idiom:?} expanding workers must not shift row height or y: before={choice_bounds:?}, after={choice_after:?}, collapse={collapse_btn:?}"
+        );
+
+        // Choice strip actions (↑/↓ and Dismiss All confirmation) stay uncrowded and interactive.
+        app.press("role:button[Dismiss all pending choices]")
+            .unwrap();
+        app.wait_for("text:Dismiss all?").unwrap();
+        let choice_confirm = app
+            .screen()
+            .layout("label:Choices·2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(
+            (choice_confirm.origin.y.0 - choice_bounds.origin.y.0).abs() < 0.5
+                && (choice_confirm.size.height.0 - expected_height).abs() < 1.0,
+            "Idiom {idiom:?} arming Dismiss all? must keep single-row height: {choice_confirm:?}"
+        );
+    }
+}
+
+#[test]
+fn narrow_viewports_keep_choice_strip_and_worker_scroll_uncompressed() {
+    for (idiom, width, height, expected_height) in [
+        (Idiom::Phone, 375.0_f32, 667.0_f32, 36.0_f32),
+        (Idiom::Desktop, 420.0_f32, 360.0_f32, 28.0_f32),
+    ] {
+        let mut app = start_choice_pill_app_with_viewport("en", idiom, width, height);
+        app.wait_for("text:Prompt template").unwrap();
+        app.press("role:button[Scenario many-workers-choice]")
+            .unwrap();
+
+        app.wait_for("text:Choices·2").unwrap();
+        app.wait_for("text:Auth audit").unwrap();
+
+        let choice = app
+            .screen()
+            .layout("label:Choices·2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let first_worker = app
+            .screen()
+            .layout("role:button[/Auth audit/]")
+            .unwrap()
+            .unwrap()
+            .bounds;
+
+        assert!(
+            choice.origin.x.0 + choice.size.width.0 < width,
+            "Narrow {idiom:?} ({width}px) ChoiceStrip must stay inside viewport: {choice:?}"
+        );
+        assert!(
+            (choice.size.height.0 - expected_height).abs() < 1.0
+                && (first_worker.size.height.0 - expected_height).abs() < 1.0
+                && (choice.origin.y.0 - first_worker.origin.y.0).abs() < 1.0,
+            "Narrow {idiom:?} ({width}px) must keep single-row alignment: choice={choice:?}, worker={first_worker:?}"
+        );
+        let remaining_worker_viewport = (width - 12.0) - first_worker.origin.x.0;
+        assert!(
+            remaining_worker_viewport >= 80.0,
+            "Narrow {idiom:?} ({width}px) worker scroll viewport should not be crushed (got {remaining_worker_viewport}px): choice={choice:?}, worker={first_worker:?}"
+        );
+
+        // Arming Dismiss all? widens the choice strip without wrapping or crushing the worker scroll.
+        app.press("role:button[Dismiss all pending choices]")
+            .unwrap();
+        app.wait_for("text:Dismiss all?").unwrap();
+        let choice_confirm = app
+            .screen()
+            .layout("label:Choices·2")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        let worker_confirm = app
+            .screen()
+            .layout("role:button[/Auth audit/]")
+            .unwrap()
+            .unwrap()
+            .bounds;
+        assert!(
+            choice_confirm.origin.x.0 + choice_confirm.size.width.0 < width,
+            "Narrow {idiom:?} ({width}px) armed ChoiceStrip must stay inside viewport: {choice_confirm:?}"
+        );
+        assert!(
+            (choice_confirm.origin.y.0 - choice.origin.y.0).abs() < 0.5
+                && (worker_confirm.origin.y.0 - choice.origin.y.0).abs() < 1.0
+                && (choice_confirm.size.height.0 - expected_height).abs() < 1.0,
+            "Narrow {idiom:?} ({width}px) arming Dismiss all? must keep single row: choice={choice_confirm:?}, worker={worker_confirm:?}"
+        );
+        let confirm_worker_viewport = (width - 12.0) - worker_confirm.origin.x.0;
+        assert!(
+            confirm_worker_viewport >= 60.0,
+            "Narrow {idiom:?} ({width}px) worker scroll viewport should remain usable when Dismiss all? is armed (got {confirm_worker_viewport}px)"
+        );
+    }
 }

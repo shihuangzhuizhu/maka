@@ -181,6 +181,28 @@ export function workerStatus(
   return tr('Worker running');
 }
 
+export function workerPillStatus(
+  worker: ActiveWorker,
+  tr: (key: WorkerMessage, values?: { detail: string }) => string,
+) {
+  switch (worker.activity) {
+    case 'completed':
+      return tr('Completed');
+    case 'failed':
+      return tr('Failed');
+    case 'cancelled':
+      return tr('Run cancelled');
+    case 'blocked':
+      return tr('Worker blocked');
+    case 'retrying':
+    case 'awaitingAccess':
+    case 'waiting':
+      return tr('Waiting');
+    default:
+      return worker.progress?.kind === 'thinking' ? tr('Worker thinking') : tr('Worker running');
+  }
+}
+
 export function workerLabel(worker: ActiveWorker, tr: typeof translate) {
   const status = workerStatus(worker, tr);
   return worker.title.trim() && worker.title.trim() !== status

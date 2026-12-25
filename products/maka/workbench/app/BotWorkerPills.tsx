@@ -20,9 +20,13 @@
 import {
   cleanup,
   computed,
+  createAnimatedValue,
+  Easing,
   effect,
+  type JSX,
   platform,
   reduceMotion,
+  Scroll,
   signal,
   Text,
   untracked,
@@ -38,6 +42,7 @@ import {
   parseWorkerPillTitle,
   shownWorkers,
   workerLabel,
+  workerPillStatus,
   workerStatus,
 } from './botWorkerStatus';
 import { BotChoiceViewportStrip, type BotChoiceViewportStripProps } from './ComposerDetails';
@@ -119,6 +124,33 @@ function isWaitingActivity(activity: ActiveWorker['activity']): boolean {
   return activity === 'waiting' || activity === 'retrying' || activity === 'awaitingAccess';
 }
 
+const WORKER_PILL_MAX_WIDTH = 220;
+
+function WorkerPillEnter(props: { animate: boolean; children: JSX.Element }) {
+  if (!props.animate || platform.idiom === 'terminal' || reduceMotion()) {
+    return <View style={{ flexShrink: 0 }}>{props.children}</View>;
+  }
+  const progress = createAnimatedValue(0);
+  void progress.timing(1, {
+    duration: motion.indicatorIn,
+    easing: Easing.bezier(...motion.easeCurve),
+  });
+  cleanup(() => progress.stop());
+  return (
+    <View
+      style={{
+        flexShrink: 0,
+        opacity: progress,
+        transform: [
+          { scale: progress.interpolate({ inputRange: [0, 1], outputRange: [0.96, 1] }) },
+        ],
+      }}
+    >
+      {props.children}
+    </View>
+  );
+}
+
 export function BotWorkerPills(props: {
   workers: () => readonly ActiveWorker[];
   pinnedTemplates?: () => readonly PromptTemplate[];
@@ -137,6 +169,14 @@ export function BotWorkerPills(props: {
   choiceStrip?: BotChoiceViewportStripProps;
 }) {
   const expanded = signal(false);
+  const seenWorkerIds = new Set<string>(
+    untracked(() => props.workers()).map((worker) => worker.id),
+  );
+  const consumeWorkerEnter = (id: string): boolean => {
+    if (seenWorkerIds.has(id)) return false;
+    seenWorkerIds.add(id);
+    return true;
+  };
   let suppressedPressId: string | null = null;
   let suppressedPressTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -208,7 +248,12 @@ export function BotWorkerPills(props: {
   });
 
   effect(() => {
-    if (props.workers().length <= DEFAULT_VISIBLE_WORKER_PILLS && untracked(expanded)) {
+    const workers = props.workers();
+    const activeIds = new Set(workers.map((worker) => worker.id));
+    for (const id of seenWorkerIds) {
+      if (!activeIds.has(id)) seenWorkerIds.delete(id);
+    }
+    if (workers.length <= DEFAULT_VISIBLE_WORKER_PILLS && untracked(expanded)) {
       expanded.set(false);
     }
   });
@@ -281,12 +326,13 @@ export function BotWorkerPills(props: {
         accessibilityLabel={barLabel()}
         style={{
           flexDirection: 'row',
-          flexWrap: 'wrap',
+          flexWrap: 'nowrap',
           alignItems: 'center',
           gap: 6,
           paddingHorizontal: 0,
-          paddingBottom: 8,
+          marginBottom: 8,
           flexShrink: 0,
+          ...(pillHeight() !== undefined ? { height: pillHeight() } : {}),
         }}
       >
         <Each of={pinned()} key={(template) => template.id}>
@@ -500,261 +546,284 @@ export function BotWorkerPills(props: {
             onDismissAll={choiceStripConfig.onDismissAll}
           />
         ) : null}
-        <Each of={visibleWorkers()} key={(worker) => worker.id}>
-          {(worker) => {
-            const initialId = worker().id;
-            cleanup(() => {
-              if (untracked(draggedWorkerId) === initialId) dropSession.cancel();
-              if (suppressedPressId === initialId) {
-                clearSuppressedPressTimer();
-                suppressedPressId = null;
-              }
-            });
+        <If when={props.workers().length > 0}>
+          <Scroll
+            horizontal
+            scrollbar={false}
+            fadingEdgeLength={platform.idiom === 'terminal' ? undefined : 12}
+            focusable={false}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              ...(pillHeight() !== undefined ? { height: pillHeight() } : {}),
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Each of={visibleWorkers()} key={(worker) => worker.id}>
+                {(worker) => {
+                  const initialId = worker().id;
+                  const shouldAnimate = consumeWorkerEnter(initialId);
+                  cleanup(() => {
+                    if (untracked(draggedWorkerId) === initialId) dropSession.cancel();
+                    if (suppressedPressId === initialId) {
+                      clearSuppressedPressTimer();
+                      suppressedPressId = null;
+                    }
+                  });
 
-            const parsed = () => parseWorkerPillTitle(worker().title);
-            const status = () => workerStatus(worker(), tr);
-            const shortLabel = () => parsed().shortLabel;
-            const hasTitle = () => shortLabel().length > 0 && shortLabel() !== status();
-            const label = () => shortLabel() || status();
-            const fullTitle = () => {
-              const detail = parsed().detail;
-              return detail && detail !== status() ? detail : '';
-            };
-            const marker = () => workerMarker(worker().activity);
-            const statusColor = () => workerStatusColor(worker().activity);
-            const isDragging = () => draggedWorkerId() === worker().id;
+                  const parsed = () => parseWorkerPillTitle(worker().title);
+                  const pillStatus = () => workerPillStatus(worker(), tr);
+                  const detailStatus = () => workerStatus(worker(), tr);
+                  const shortLabel = () => parsed().shortLabel;
+                  const hasTitle = () => shortLabel().length > 0 && shortLabel() !== pillStatus();
+                  const label = () => shortLabel() || pillStatus();
+                  const fullTitle = () => {
+                    const detail = parsed().detail;
+                    return detail && detail !== detailStatus() ? detail : '';
+                  };
+                  const marker = () => workerMarker(worker().activity);
+                  const statusColor = () => workerStatusColor(worker().activity);
+                  const isDragging = () => draggedWorkerId() === worker().id;
 
-            const dragHandlers = dropSession.draggableProps(
-              () => worker(),
-              () => ({
-                label: label(),
-                icon: marker().name,
-                disabled: !canDrag(),
-              }),
-            );
+                  const dragHandlers = dropSession.draggableProps(
+                    () => worker(),
+                    () => ({
+                      label: label(),
+                      icon: marker().name,
+                      disabled: !canDrag(),
+                    }),
+                  );
 
-            const pill = (
-              <View
-                role="button"
-                focusable
-                accessibilityLabel={workerLabel(worker(), tr)}
-                tooltip={
-                  <Tooltip
-                    disabled={dragActive()}
-                    placement="top"
-                    {...tooltipMotionProps('top')}
-                    style={richTooltipStyle()}
-                  >
-                    <View style={{ gap: 2 }}>
-                      <If when={fullTitle().length > 0}>
+                  const pill = (
+                    <View
+                      role="button"
+                      focusable
+                      accessibilityLabel={workerLabel(worker(), tr)}
+                      tooltip={
+                        <Tooltip
+                          disabled={dragActive()}
+                          placement="top"
+                          {...tooltipMotionProps('top')}
+                          style={richTooltipStyle()}
+                        >
+                          <View style={{ gap: 2 }}>
+                            <If when={fullTitle().length > 0}>
+                              <Text
+                                style={[
+                                  tooltipTextStyle(),
+                                  { fontWeight: fontWeights.medium, numberOfLines: 2 },
+                                ]}
+                              >
+                                {fullTitle()}
+                              </Text>
+                            </If>
+                            <Text
+                              style={[tooltipTextStyle(), { color: C.secondary, numberOfLines: 3 }]}
+                            >
+                              {detailStatus()}
+                            </Text>
+                          </View>
+                        </Tooltip>
+                      }
+                      onPress={() => {
+                        const id = worker().id;
+                        if (suppressedPressId === id) {
+                          clearSuppressedPressTimer();
+                          suppressedPressId = null;
+                          return;
+                        }
+                        props.open?.(id);
+                      }}
+                      onKeyDown={(event) => {
+                        if (
+                          canReference() &&
+                          (event.key === '@' || (event.key === 'Enter' && event.modifiers.shift))
+                        ) {
+                          const id = worker().id;
+                          suppressPress(id);
+                          clearSuppressedPress(id);
+                          props.reference?.(worker());
+                        }
+                      }}
+                      onMoveShouldSetResponder={dragHandlers.onMoveShouldSetResponder}
+                      onResponderTerminationRequest={dragHandlers.onResponderTerminationRequest}
+                      onResponderGrant={(event) => {
+                        const granted = dragHandlers.onResponderGrant(event);
+                        if (granted) suppressPress(worker().id);
+                        return granted;
+                      }}
+                      onResponderMove={dragHandlers.onResponderMove}
+                      onResponderRelease={(event) => {
+                        const id = worker().id;
+                        dropSession.invalidate();
+                        dragHandlers.onResponderRelease(event);
+                        clearSuppressedPress(id);
+                      }}
+                      onResponderTerminate={() => {
+                        const id = worker().id;
+                        dragHandlers.onResponderTerminate();
+                        clearSuppressedPress(id);
+                      }}
+                      style={{
+                        height: pillHeight(),
+                        paddingHorizontal: platform.idiom === 'terminal' ? 6 : 10,
+                        paddingVertical: platform.idiom === 'terminal' ? 2 : 0,
+                        borderRadius: radius(platform.idiom === 'terminal' ? 6 : PILL),
+                        backgroundColor: C.card,
+                        borderWidth: lineWidth(),
+                        borderColor: platform.idiom === 'terminal' ? C.line : C.lineSoft,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        maxWidth: WORKER_PILL_MAX_WIDTH,
+                        flexShrink: 0,
+                        opacity: isDragging() ? 0.38 : 1,
+                        cursor: isDragging() ? 'grabbing' : canDrag() ? 'grab' : 'pointer',
+                      }}
+                      hoverStyle={filledHoverStyle(C.card)}
+                      activeStyle={filledActiveStyle(C.card)}
+                      focusStyle={quietFocusStyle()}
+                    >
+                      <View style={{ flexShrink: 0 }}>
+                        <If
+                          when={worker().activity === 'working'}
+                          else={
+                            <View
+                              style={
+                                isWaitingActivity(worker().activity) &&
+                                platform.idiom !== 'terminal' &&
+                                !reduceMotion()
+                                  ? {
+                                      animationName: 'pulse',
+                                      animationDuration: motion.pulse,
+                                      animationTimingFunction: 'ease-in-out',
+                                      animationIterationCount: 'infinite',
+                                      animationFrameRate: 24,
+                                    }
+                                  : undefined
+                              }
+                            >
+                              <Icon name={marker().name} size={13} color={marker().color} />
+                            </View>
+                          }
+                        >
+                          <AgentLoader
+                            state={() => 'working'}
+                            size={14}
+                            color={() => C.accentText}
+                            surface={() => C.card}
+                            nudgeY={0}
+                          />
+                        </If>
+                      </View>
+                      <If when={hasTitle()}>
                         <Text
                           style={[
-                            tooltipTextStyle(),
-                            { fontWeight: fontWeights.medium, numberOfLines: 2 },
+                            {
+                              ...captionTextStyle,
+                              fontWeight: fontWeights.medium,
+                              color: C.text,
+                              flexShrink: 1,
+                              minWidth: 0,
+                            },
+                            { numberOfLines: 1, textOverflow: 'ellipsis' },
                           ]}
                         >
-                          {fullTitle()}
+                          {shortLabel()}
+                        </Text>
+                        <Text style={{ ...captionTextStyle, color: C.muted, flexShrink: 0 }}>
+                          ·
                         </Text>
                       </If>
-                      <Text style={[tooltipTextStyle(), { color: C.muted, numberOfLines: 1 }]}>
-                        {status()}
+                      <Text
+                        style={[
+                          {
+                            ...captionTextStyle,
+                            fontWeight: hasTitle() ? fontWeights.regular : fontWeights.medium,
+                            color: hasTitle() ? statusColor() : C.text,
+                            flexShrink: hasTitle() ? 0 : 1,
+                            minWidth: 0,
+                            maxWidth: hasTitle() ? 96 : undefined,
+                          },
+                          { numberOfLines: 1, textOverflow: 'ellipsis' },
+                        ]}
+                      >
+                        {pillStatus()}
                       </Text>
                     </View>
-                  </Tooltip>
-                }
-                onPress={() => {
-                  const id = worker().id;
-                  if (suppressedPressId === id) {
-                    clearSuppressedPressTimer();
-                    suppressedPressId = null;
-                    return;
-                  }
-                  props.open?.(id);
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    canReference() &&
-                    (event.key === '@' || (event.key === 'Enter' && event.modifiers.shift))
-                  ) {
-                    const id = worker().id;
-                    suppressPress(id);
-                    clearSuppressedPress(id);
-                    props.reference?.(worker());
-                  }
-                }}
-                onMoveShouldSetResponder={dragHandlers.onMoveShouldSetResponder}
-                onResponderTerminationRequest={dragHandlers.onResponderTerminationRequest}
-                onResponderGrant={(event) => {
-                  const granted = dragHandlers.onResponderGrant(event);
-                  if (granted) suppressPress(worker().id);
-                  return granted;
-                }}
-                onResponderMove={dragHandlers.onResponderMove}
-                onResponderRelease={(event) => {
-                  const id = worker().id;
-                  dropSession.invalidate();
-                  dragHandlers.onResponderRelease(event);
-                  clearSuppressedPress(id);
-                }}
-                onResponderTerminate={() => {
-                  const id = worker().id;
-                  dragHandlers.onResponderTerminate();
-                  clearSuppressedPress(id);
-                }}
-                style={{
-                  height: pillHeight(),
-                  paddingHorizontal: platform.idiom === 'terminal' ? 6 : 10,
-                  paddingVertical: platform.idiom === 'terminal' ? 2 : 0,
-                  borderRadius: radius(platform.idiom === 'terminal' ? 6 : PILL),
-                  backgroundColor: C.card,
-                  borderWidth: lineWidth(),
-                  borderColor: platform.idiom === 'terminal' ? C.line : C.lineSoft,
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 6,
-                  maxWidth: 290,
-                  flexShrink: 1,
-                  minWidth: 0,
-                  opacity: isDragging() ? 0.38 : 1,
-                  cursor: isDragging() ? 'grabbing' : canDrag() ? 'grab' : 'pointer',
-                }}
-                hoverStyle={filledHoverStyle(C.card)}
-                activeStyle={filledActiveStyle(C.card)}
-                focusStyle={quietFocusStyle()}
-              >
-                <View style={{ flexShrink: 0 }}>
-                  <If
-                    when={worker().activity === 'working'}
-                    else={
-                      <View
-                        style={
-                          isWaitingActivity(worker().activity) &&
-                          platform.idiom !== 'terminal' &&
-                          !reduceMotion()
-                            ? {
-                                animationName: 'pulse',
-                                animationDuration: motion.pulse,
-                                animationTimingFunction: 'ease-in-out',
-                                animationIterationCount: 'infinite',
-                                animationFrameRate: 24,
-                              }
-                            : undefined
-                        }
-                      >
-                        <Icon name={marker().name} size={13} color={marker().color} />
-                      </View>
-                    }
-                  >
-                    <AgentLoader
-                      state={() => 'working'}
-                      size={14}
-                      color={() => C.accentText}
-                      surface={() => C.card}
-                      nudgeY={0}
-                    />
-                  </If>
-                </View>
-                <If when={hasTitle()}>
-                  <Text
-                    style={[
-                      {
-                        ...captionTextStyle,
-                        fontWeight: fontWeights.medium,
-                        color: C.text,
-                        flexShrink: 1,
-                        minWidth: 0,
-                      },
-                      { numberOfLines: 1, textOverflow: 'ellipsis' },
-                    ]}
-                  >
-                    {shortLabel()}
-                  </Text>
-                  <Text style={{ ...captionTextStyle, color: C.muted, flexShrink: 0 }}>·</Text>
-                </If>
-                <Text
-                  style={[
-                    {
-                      ...captionTextStyle,
-                      fontWeight: hasTitle() ? fontWeights.regular : fontWeights.medium,
-                      color: hasTitle() ? statusColor() : C.text,
-                      flexShrink: hasTitle() ? 0 : 1,
-                      minWidth: 0,
-                      maxWidth: hasTitle() ? 140 : undefined,
-                    },
-                    { numberOfLines: 1, textOverflow: 'ellipsis' },
-                  ]}
-                >
-                  {status()}
-                </Text>
-              </View>
-            );
+                  );
 
-            return (
-              <ContextMenu
-                disabled={dragActive() || (!canReference() && !props.open)}
-                offset={4}
-                margin={8}
-                {...dropdownMotionProps()}
-                popupStyle={floatingStyle()}
-                trigger={pill}
-              >
-                <If when={canReference()}>
-                  <MenuItem
-                    accessibilityLabel={tr('Reference in composer')}
-                    onSelect={() => props.reference?.(worker())}
-                    style={menuRowStyle()}
-                    hoverStyle={menuRowHoverStyle()}
-                    focusStyle={menuRowHoverStyle()}
-                  >
-                    <Icon name="reply" color={C.secondary} />
-                    <Text style={{ ...captionTextStyle, color: C.text }}>
-                      {tr('Reference in composer')}
-                    </Text>
-                  </MenuItem>
-                </If>
-                <If when={Boolean(props.open)}>
-                  <MenuItem
-                    accessibilityLabel={tr('Open conversation')}
-                    onSelect={() => props.open?.(worker().id)}
-                    style={menuRowStyle()}
-                    hoverStyle={menuRowHoverStyle()}
-                    focusStyle={menuRowHoverStyle()}
-                  >
-                    <Icon name="conversation" color={C.secondary} />
-                    <Text style={{ ...captionTextStyle, color: C.text }}>
-                      {tr('Open conversation')}
-                    </Text>
-                  </MenuItem>
-                </If>
-              </ContextMenu>
-            );
-          }}
-        </Each>
-        <If when={props.workers().length > DEFAULT_VISIBLE_WORKER_PILLS}>
-          <Button
-            accessibilityLabel={toggleLabel()}
-            tooltip={textTooltip(toggleLabel)}
-            onPress={() => expanded.set(!expanded())}
-            style={{
-              height: pillHeight(),
-              paddingHorizontal: 10,
-              paddingVertical: platform.idiom === 'terminal' ? 2 : 0,
-              borderRadius: radius(platform.idiom === 'terminal' ? 6 : PILL),
-              backgroundColor: 'transparent',
-              borderWidth: lineWidth(),
-              borderColor: C.lineSoft,
-              justifyContent: 'center',
-              alignItems: 'center',
-              flexShrink: 0,
-            }}
-            hoverStyle={quietHoverStyle()}
-            activeStyle={quietActiveStyle()}
-            focusStyle={quietFocusStyle()}
-          >
-            <Text style={{ ...captionTextStyle, color: C.secondary }}>
-              {expanded() ? tr('Collapse tasks') : `+${hiddenCount()}`}
-            </Text>
-          </Button>
+                  return (
+                    <WorkerPillEnter animate={shouldAnimate}>
+                      <ContextMenu
+                        disabled={dragActive() || (!canReference() && !props.open)}
+                        offset={4}
+                        margin={8}
+                        {...dropdownMotionProps()}
+                        popupStyle={floatingStyle()}
+                        trigger={pill}
+                      >
+                        <If when={canReference()}>
+                          <MenuItem
+                            accessibilityLabel={tr('Reference in composer')}
+                            onSelect={() => props.reference?.(worker())}
+                            style={menuRowStyle()}
+                            hoverStyle={menuRowHoverStyle()}
+                            focusStyle={menuRowHoverStyle()}
+                          >
+                            <Icon name="reply" color={C.secondary} />
+                            <Text style={{ ...captionTextStyle, color: C.text }}>
+                              {tr('Reference in composer')}
+                            </Text>
+                          </MenuItem>
+                        </If>
+                        <If when={Boolean(props.open)}>
+                          <MenuItem
+                            accessibilityLabel={tr('Open conversation')}
+                            onSelect={() => props.open?.(worker().id)}
+                            style={menuRowStyle()}
+                            hoverStyle={menuRowHoverStyle()}
+                            focusStyle={menuRowHoverStyle()}
+                          >
+                            <Icon name="conversation" color={C.secondary} />
+                            <Text style={{ ...captionTextStyle, color: C.text }}>
+                              {tr('Open conversation')}
+                            </Text>
+                          </MenuItem>
+                        </If>
+                      </ContextMenu>
+                    </WorkerPillEnter>
+                  );
+                }}
+              </Each>
+              <If when={props.workers().length > DEFAULT_VISIBLE_WORKER_PILLS}>
+                <Button
+                  accessibilityLabel={toggleLabel()}
+                  tooltip={textTooltip(toggleLabel)}
+                  onPress={() => expanded.set(!expanded())}
+                  style={{
+                    height: pillHeight(),
+                    paddingHorizontal: 10,
+                    paddingVertical: platform.idiom === 'terminal' ? 2 : 0,
+                    borderRadius: radius(platform.idiom === 'terminal' ? 6 : PILL),
+                    backgroundColor: 'transparent',
+                    borderWidth: lineWidth(),
+                    borderColor: C.lineSoft,
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                    flexShrink: 0,
+                  }}
+                  hoverStyle={quietHoverStyle()}
+                  activeStyle={quietActiveStyle()}
+                  focusStyle={quietFocusStyle()}
+                >
+                  <Text style={{ ...captionTextStyle, color: C.secondary }}>
+                    {expanded() ? tr('Collapse tasks') : `+${hiddenCount()}`}
+                  </Text>
+                </Button>
+              </If>
+            </View>
+          </Scroll>
         </If>
       </View>
       <DragGhostOverlay

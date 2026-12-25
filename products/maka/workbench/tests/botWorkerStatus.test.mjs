@@ -29,6 +29,7 @@ import {
   shownWorkers,
   stripWorkerPillMarkdown,
   workerLabel,
+  workerPillStatus,
   workerReferenceToken,
   workerStatus,
 } from '../app/botWorkerStatus.ts';
@@ -319,4 +320,51 @@ test('worker details follow live runs and ignore late receipts after replacement
   tracker.reset();
   await Promise.resolve();
   assert.equal(label('idle'), undefined);
+});
+
+test('workerPillStatus keeps pills on fixed short statuses while workerStatus retains detailed tooltip text', () => {
+  assert.equal(
+    workerPillStatus(makeWorker({ activity: 'working', progress: { kind: 'thinking' } }), mockTr),
+    'Worker thinking',
+  );
+  for (const progress of [
+    undefined,
+    { kind: 'generating' },
+    { kind: 'command', detail: 'test' },
+    { kind: 'command', detail: 'build' },
+    { kind: 'tool', detail: 'Shell' },
+    { kind: 'edit', detail: 'products/maka/workbench/app/BotWorkerPills.tsx' },
+    { kind: 'read', detail: 'products/maka/workbench/tests/bot_choice_pill.rs' },
+    { kind: 'summary', detail: '我会从 `e94fc3dc` 取最新 **日志** 并核对所有回归测试' },
+  ]) {
+    assert.equal(
+      workerPillStatus(makeWorker({ activity: 'working', progress }), mockTr),
+      'Worker running',
+    );
+  }
+  assert.equal(
+    workerStatus(
+      makeWorker({
+        activity: 'working',
+        progress: { kind: 'edit', detail: 'products/maka/workbench/app/BotWorkerPills.tsx' },
+      }),
+      mockTr,
+    ),
+    'Editing products/maka/workbench/app/BotWorkerPills.tsx',
+  );
+  for (const worker of [
+    makeWorker({ activity: 'waiting', progress: { kind: 'approval' } }),
+    makeWorker({ activity: 'waiting', progress: { kind: 'form' } }),
+    makeWorker({ activity: 'waiting', progress: { kind: 'permission' } }),
+    makeWorker({ activity: 'waiting', progress: { kind: 'question' } }),
+    makeWorker({ activity: 'waiting', progress: undefined }),
+    makeWorker({ activity: 'retrying' }),
+    makeWorker({ activity: 'awaitingAccess' }),
+  ]) {
+    assert.equal(workerPillStatus(worker, mockTr), 'Waiting');
+  }
+  assert.equal(workerPillStatus(makeWorker({ activity: 'completed' }), mockTr), 'Completed');
+  assert.equal(workerPillStatus(makeWorker({ activity: 'failed' }), mockTr), 'Failed');
+  assert.equal(workerPillStatus(makeWorker({ activity: 'cancelled' }), mockTr), 'Run cancelled');
+  assert.equal(workerPillStatus(makeWorker({ activity: 'blocked' }), mockTr), 'Worker blocked');
 });
